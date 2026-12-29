@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "awmodel"
+version = "0.3.0"
+description = "Unified Aither World Model facade joining awpredict 0.3.0 (AWWM v2 / JEPA), awm tabular dynamics, and live world-model journals behind one API and CLI."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Aitherium", email = "hello@aitherium.com" }]
+dependencies = []
+
+[project.optional-dependencies]
+all = [
+    "awpredict>=0.3.1",
+    "awm>=0.1.0",
+    "awgym>=0.1.0",
+]
+dev = [
+    "pytest>=7.0",
+    "awneuron>=0.3.0",
+    "awpredict>=0.3.1",
+    "fastapi>=0.104.0",
+    "httpx>=0.27.0",
+    "pydantic>=2.0",
+    "numpy>=1.24",
+]
+
+[project.scripts]
+awmodel = "awmodel.cli:main"
+
+[project.urls]
+Homepage = "https://aitherium.github.io/awmodel/"
+Repository = "https://github.com/Aitherium/awmodel"
+Documentation = "https://aitherium.github.io/awmodel/"
+Issues = "https://github.com/Aitherium/awmodel/issues"
+
+[tool.setuptools]
+packages = ["awmodel"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

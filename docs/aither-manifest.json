@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1",
+  "name": "awmodel",
+  "description": "Unified Aither World Model facade joining awpredict (AWWM v2 / JEPA), awm tabular dynamics, and live world-model transition journals.",
+  "url": "https://aitherium.github.io/awmodel/",
+  "repository": "https://github.com/Aitherium/awmodel",
+  "kind": "tool",
+  "status": "public",
+  "adopt": "Run `awmodel status` or `awmodel predict` through one Python API and CLI over local JEPA and tabular world models.",
+  "pairs_with": [
+    "awpredict",
+    "awm",
+    "awgym",
+    "awneuron"
+  ],
+  "includes": [],
+  "speaks_to": null,
+  "generated_at": "2026-12-29T19:59:43Z"
+}
