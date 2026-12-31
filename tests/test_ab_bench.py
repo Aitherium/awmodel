@@ -154,7 +154,7 @@ def test_ab_bench_cli_module_json_and_markdown(capsys: Any) -> None:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr

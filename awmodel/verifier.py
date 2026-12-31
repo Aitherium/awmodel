@@ -42,7 +42,7 @@ from awmodel.receipts import (
     record as record_receipt,
 )
 from awmodel.sandbox import build_sandbox_env, run_parallel_universe
-from awmodel.unified import UnifiedWorldModel
+from awmodel.unified import UnifiedWorldModel, _is_loopback_url
 
 logger = logging.getLogger("awmodel.verifier")
 
@@ -117,7 +117,7 @@ def _observe_ssl_ctx(url: str) -> ssl.SSLContext | None:
     if ca and os.path.isfile(ca):
         return ssl.create_default_context(cafile=ca)
     ctx = ssl.create_default_context()
-    if "127.0.0.1" in url or "localhost" in url:
+    if _is_loopback_url(url):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     return ctx
@@ -155,7 +155,7 @@ def _post_worldmodel_observe(
             return False
 
     fast_url = str(getattr(wm, "fast_url", "") or "").strip().rstrip("/")
-    if not fast_url:
+    if not fast_url or not fast_url.startswith(("http://", "https://")):
         return False
 
     payload = {

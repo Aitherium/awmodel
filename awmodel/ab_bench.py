@@ -88,7 +88,8 @@ class _OfflineWorldModel(UnifiedWorldModel):
     """Offline world-model shim using local CVaR fallback with zero network I/O."""
 
     def __init__(self) -> None:
-        super().__init__(fast_url="http://127.0.0.1:0", timeout_s=0.05)
+        super().__init__(fast_url="http://127.0.0.1:0", journal_url="", timeout_s=0.05)
+        self.fast_fallback_url = ""
 
     def imagine(
         self,
