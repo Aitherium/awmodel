@@ -149,7 +149,7 @@ def test_offline_4way_ablation_zero_leakage_and_calibration(tmp_path: Path) -> N
     verified = verify_ablation_proof_bundle(out_dir, verify_awseal_cli=bool(shutil.which("awseal")))
     assert verified["ok"] is True
     assert verified["hmac_verified"] is True
-    if shutil.which("awseal"):
+    if verified["signer"] == "awseal+hmac-sha256":
         assert verified["awseal_verified"] is True
 
     # Fail-closed tamper detection.

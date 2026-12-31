@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
-from awmodel.unified import UnifiedWorldModel
+from awmodel.unified import UnifiedWorldModel, _is_loopback_url
 from awmodel.verifier import (
     CandidateFuture,
     FutureVerifier,
@@ -247,7 +247,7 @@ def _ssl_ctx(url: str) -> ssl.SSLContext | None:
     if ca and os.path.isfile(ca):
         return ssl.create_default_context(cafile=ca)
     ctx = ssl.create_default_context()
-    if "127.0.0.1" in url or "localhost" in url:
+    if _is_loopback_url(url):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     return ctx

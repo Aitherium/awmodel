@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Sequence
+from collections.abc import Sequence
 
 from awmodel import FutureVerifier, UnifiedWorldModel, __version__, get_ledger_path, list_receipts
 from awmodel.probe_synth import fetch_pr_diff, verify_diff_or_pr
@@ -34,7 +34,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pred = sub.add_parser("predict", help="Predict outcome and surprise for (state, action)")
     p_pred.add_argument("--state-json", default="{}", help="JSON dict of state slots")
+    p_pred.add_argument(
+        "--state",
+        default=None,
+        help="Alias for state input (JSON object or comma-separated float vector)",
+    )
     p_pred.add_argument("--action", required=True, help="Candidate action name")
+    p_pred.add_argument("--awm-db", default=None, help="Optional path to awm SQLite database")
+    p_pred.add_argument("--scope", default="default:user:project", help="awm scope string")
     p_pred.add_argument("--json", action="store_true", dest="as_json")
 
     p_doc = sub.add_parser("doctor", help="Check readiness of unified world-model planes")
@@ -111,6 +118,17 @@ def _parse_floats(raw: str) -> list[float]:
     return [float(x.strip()) for x in s.split(",") if x.strip()]
 
 
+def _parse_state_slots(state_json: str, state_override: str | None) -> dict[str, object]:
+    if state_override is not None:
+        raw = state_override.strip()
+        if raw.startswith("{"):
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {"state": parsed}
+        return {"state": _parse_floats(raw)}
+    parsed = json.loads(state_json)
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -149,8 +167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if res.ok else 1
 
     if args.command == "predict":
-        slots = json.loads(args.state_json)
-        res = wm.predict(slots if isinstance(slots, dict) else {}, args.action)
+        slots = _parse_state_slots(args.state_json, args.state)
+        res = wm.predict(slots, args.action, awm_db=args.awm_db, scope=args.scope)
         if args.as_json:
             print(json.dumps(res.to_dict(), indent=2))
         else:

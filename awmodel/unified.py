@@ -10,12 +10,25 @@ import os
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 logger = logging.getLogger("awmodel.unified")
+
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Return True iff the parsed hostname of ``url`` is strictly loopback."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in _LOOPBACK_HOSTS
 
 
 def _load_settings_file() -> dict[str, Any]:
@@ -41,7 +54,7 @@ def _ssl_ctx(url: str) -> ssl.SSLContext | None:
         return ssl.create_default_context(cafile=ca)
     ctx = ssl.create_default_context()
     # Allow loopback self-signed internal-CA certificates when no bundle env is set.
-    if "127.0.0.1" in url or "localhost" in url:
+    if _is_loopback_url(url):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     return ctx
@@ -53,6 +66,9 @@ def _http_json(
     payload: dict[str, Any] | None = None,
     timeout: float = 1.5,
 ) -> dict[str, Any]:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"unsupported URL scheme for world-model request: {url!r}")
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -69,7 +85,7 @@ def _compute_cvar(samples: Sequence[float], alpha: float = 0.25) -> float:
     if not samples:
         return 0.0
     ordered = sorted(float(v) for v in samples)
-    k = max(1, int(math.ceil(max(0.01, min(1.0, alpha)) * len(ordered))))
+    k = max(1, math.ceil(max(0.01, min(1.0, alpha)) * len(ordered)))
     return sum(ordered[:k]) / float(k)
 
 
@@ -165,15 +181,15 @@ class UnifiedWorldModel:
         timeout_s: float = 1.5,
     ) -> None:
         cfg = _load_settings_file()
-        self.fast_url = (
-            (
-                fast_url
-                or os.environ.get("AITHER_WM_FAST_URL")
+        raw_fast = (
+            fast_url
+            if fast_url is not None
+            else (
+                os.environ.get("AITHER_WM_FAST_URL")
                 or str(cfg.get("fast_url") or "http://127.0.0.1:8129")
             )
-            .strip()
-            .rstrip("/")
         )
+        self.fast_url = str(raw_fast).strip().rstrip("/")
         self.fast_fallback_url = (
             (
                 os.environ.get("AITHER_WM_FAST_FALLBACK_URL")
@@ -182,15 +198,15 @@ class UnifiedWorldModel:
             .strip()
             .rstrip("/")
         )
-        self.journal_url = (
-            (
-                journal_url
-                or os.environ.get("AITHER_WORLD_MODEL_URL")
+        raw_journal = (
+            journal_url
+            if journal_url is not None
+            else (
+                os.environ.get("AITHER_WORLD_MODEL_URL")
                 or str(cfg.get("journal_url") or "https://127.0.0.1:8197")
             )
-            .strip()
-            .rstrip("/")
         )
+        self.journal_url = str(raw_journal).strip().rstrip("/")
         self.timeout_s = float(timeout_s)
 
     def status(self) -> ModelStatus:
@@ -202,7 +218,7 @@ class UnifiedWorldModel:
                 continue
             try:
                 res = _http_json("GET", f"{candidate}/health", timeout=self.timeout_s)
-                if res.get("ok"):
+                if isinstance(res, dict) and res.get("ok"):
                     fast_ok = True
                     fast_health = res
                     self.fast_url = candidate
@@ -215,7 +231,7 @@ class UnifiedWorldModel:
         if self.journal_url:
             try:
                 res = _http_json("GET", f"{self.journal_url}/health", timeout=self.timeout_s)
-                if res.get("ok"):
+                if isinstance(res, dict) and res.get("ok"):
                     journal_ok = True
                     journal_health = res
             except (OSError, ValueError, urllib.error.URLError) as exc:
@@ -278,30 +294,58 @@ class UnifiedWorldModel:
             "risk_mode": "cvar",
             "cvar_alpha": float(cvar_alpha),
         }
-        try:
-            raw = _http_json(
-                "POST",
-                f"{self.fast_url}/v1/worldmodel/rollout",
-                payload=payload,
-                timeout=self.timeout_s,
-            )
-            scores_raw = raw.get("scores") or raw.get("rewards") or []
-            cvar_raw = raw.get("cvar_scores") or raw.get("risk_scores") or scores_raw
-            if isinstance(scores_raw, list) and scores_raw:
-                scores = [float(s) for s in scores_raw]
-                cvars = [float(c) for c in cvar_raw]
-                best = int(raw.get("best_idx", max(range(len(cvars)), key=lambda i: cvars[i])))
-                return ImagineResult(
-                    ok=True,
-                    plane="awwm_v2_fast",
-                    best_idx=best,
-                    scores=scores,
-                    cvar_scores=cvars,
-                    latency_ms=(time.perf_counter() - t0) * 1000.0,
-                    raw=raw,
+        candidates = [u for u in (self.fast_url, self.fast_fallback_url) if u]
+        for candidate in candidates:
+            try:
+                raw = _http_json(
+                    "POST",
+                    f"{candidate}/v1/worldmodel/rollout",
+                    payload=payload,
+                    timeout=self.timeout_s,
                 )
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            logger.debug("AWWM v2 fast rollout skipped (%s): %s", self.fast_url, exc)
+                if not isinstance(raw, dict):
+                    continue
+                scores_raw = raw.get("scores") or raw.get("rewards") or []
+                cvar_raw = raw.get("cvar_scores") or raw.get("risk_scores") or scores_raw
+                if (
+                    isinstance(scores_raw, list)
+                    and isinstance(cvar_raw, list)
+                    and len(scores_raw) == len(action_seqs)
+                    and len(cvar_raw) == len(action_seqs)
+                ):
+                    scores = [float(s) for s in scores_raw]
+                    cvars = [float(c) for c in cvar_raw]
+                    if not (
+                        all(math.isfinite(s) for s in scores)
+                        and all(math.isfinite(c) for c in cvars)
+                    ):
+                        continue
+                    computed_best = max(range(len(cvars)), key=lambda i: cvars[i])
+                    raw_best = raw.get("best_idx")
+                    if raw_best is not None:
+                        try:
+                            parsed_best = int(raw_best)
+                            best = (
+                                parsed_best
+                                if 0 <= parsed_best < len(cvars)
+                                else computed_best
+                            )
+                        except (TypeError, ValueError):
+                            best = computed_best
+                    else:
+                        best = computed_best
+                    self.fast_url = candidate
+                    return ImagineResult(
+                        ok=True,
+                        plane="awwm_v2_fast",
+                        best_idx=best,
+                        scores=scores,
+                        cvar_scores=cvars,
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                        raw=raw,
+                    )
+            except (OSError, TypeError, ValueError, urllib.error.URLError) as exc:
+                logger.debug("AWWM v2 fast rollout skipped (%s): %s", candidate, exc)
 
         # Deterministic local fallback using state-action alignment and CVaR tail penalty.
         s_vec = [float(v) for v in state] or [0.0]
@@ -348,20 +392,38 @@ class UnifiedWorldModel:
                 store = awm.MemoryStore(str(db_p))
                 try:
                     sc = awm.Scope.parse(scope)
+                    str_slots = {str(k): str(v) for k, v in state_slots.items()}
                     ws = awm_world.WorldState(
-                        digest=awm_world.state_digest(state_slots),
-                        slots=state_slots,
+                        digest=awm_world.state_digest(str_slots),
+                        slots=str_slots,
+                        scope=str(sc),
+                        prefix=None,
+                        as_of=None,
+                        ts=time.time(),
                     )
                     pred = awm_world.predict_outcome(store, sc, ws, action)
                     if getattr(pred, "source", None) != getattr(awm_world, "NONE", "none"):
+                        conf = float(getattr(pred, "confidence", 0.5))
+                        surprise_val = float(
+                            getattr(pred, "surprise", max(0.0, 1.0 - conf))
+                        )
+                        reward_val = float(getattr(pred, "expected_reward", conf))
+                        details: dict[str, Any] = {
+                            "source": str(getattr(pred, "source", "awm")),
+                            "delta": dict(getattr(pred, "delta", {}) or {}),
+                            "support": int(getattr(pred, "support", 0)),
+                            "next_digest": getattr(pred, "next_digest", None),
+                            "engine": getattr(pred, "engine", None),
+                            "note": str(getattr(pred, "note", "")),
+                        }
                         return PredictResult(
                             ok=True,
                             plane="awm_tabular",
-                            expected_reward=float(getattr(pred, "expected_reward", 0.0)),
-                            surprise=float(getattr(pred, "surprise", 0.0)),
-                            confidence=float(getattr(pred, "confidence", 0.5)),
+                            expected_reward=reward_val,
+                            surprise=surprise_val,
+                            confidence=conf,
                             latency_ms=(time.perf_counter() - t0) * 1000.0,
-                            details={"source": str(getattr(pred, "source", "awm"))},
+                            details=details,
                         )
                 finally:
                     store.close()
@@ -396,14 +458,14 @@ class UnifiedWorldModel:
         microsec_verdict: str = "ALLOW",
     ) -> dict[str, Any]:
         """Post an empirical verification outcome to the fast plane for online calibration."""
-        if not self.fast_url:
+        candidates = [u for u in (self.fast_url, self.fast_fallback_url) if u]
+        if not candidates:
             return {
                 "ok": False,
                 "offline": True,
                 "url": "",
                 "error": "fast_url not configured",
             }
-        endpoint = f"{self.fast_url}/v1/worldmodel/observe"
         payload: dict[str, Any] = {
             "state": [float(v) for v in state],
             "action": [float(v) for v in action],
@@ -414,16 +476,23 @@ class UnifiedWorldModel:
             "future_id": str(future_id),
             "microsec_verdict": str(microsec_verdict),
         }
-        try:
-            res = _http_json("POST", endpoint, payload=payload, timeout=self.timeout_s)
-            if isinstance(res, dict):
-                return res
-            return {"ok": False, "offline": False, "url": endpoint, "error": "invalid response"}
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            logger.debug("AWWM v2 observe skipped (%s): %s", endpoint, exc)
-            return {
-                "ok": False,
-                "offline": True,
-                "url": endpoint,
-                "error": str(exc),
-            }
+        last_endpoint = ""
+        last_err = ""
+        for candidate in candidates:
+            endpoint = f"{candidate}/v1/worldmodel/observe"
+            last_endpoint = endpoint
+            try:
+                res = _http_json("POST", endpoint, payload=payload, timeout=self.timeout_s)
+                if isinstance(res, dict):
+                    self.fast_url = candidate
+                    return res
+                return {"ok": False, "offline": False, "url": endpoint, "error": "invalid response"}
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                last_err = str(exc)
+                logger.debug("AWWM v2 observe skipped (%s): %s", endpoint, exc)
+        return {
+            "ok": False,
+            "offline": True,
+            "url": last_endpoint,
+            "error": last_err,
+        }
